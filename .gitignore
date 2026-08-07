@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.auth-state.json
+test-results/
+tmp/
