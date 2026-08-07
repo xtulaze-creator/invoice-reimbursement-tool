@@ -135,7 +135,36 @@ const elements = {
 
 let toastTimer;
 
+installReadableStreamAsyncIterator();
 initialize();
+
+// Safari 26 does not expose the stream async iterator used by PDF.js text extraction.
+function installReadableStreamAsyncIterator() {
+  if (
+    typeof ReadableStream === "undefined" ||
+    typeof Symbol.asyncIterator === "undefined" ||
+    ReadableStream.prototype[Symbol.asyncIterator]
+  ) {
+    return;
+  }
+
+  Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {
+    configurable: true,
+    writable: true,
+    value: async function* streamValues() {
+      const reader = this.getReader();
+      try {
+        while (true) {
+          const result = await reader.read();
+          if (result.done) return;
+          yield result.value;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
+}
 
 function initialize() {
   elements.reportDate.value = localDateString(new Date());
@@ -266,6 +295,7 @@ async function parseInvoice(invoice) {
     if (invoice.category === "OTHER") invoice.warnings.push("请确认费用类别");
     refreshInvoiceStatus(invoice);
   } catch (error) {
+    console.error("PDF invoice parsing failed", error);
     invoice.status = "error";
     invoice.warnings = [friendlyError(error)];
   }
