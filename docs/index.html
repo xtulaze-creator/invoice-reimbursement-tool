@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="在浏览器本地识别、归类、合并电子发票并生成报销单 PDF。"
+    />
+    <meta name="theme-color" content="#176b4d" />
+    <title>发票合并报销工具</title>
+    <script type="module" crossorigin src="./assets/index-9UjfZehB.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BwM4vQQ4.css">
+  </head>
+  <body>
+    <div id="app">
+      <header class="app-header">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">
+            <i data-lucide="receipt-text"></i>
+          </div>
+          <div>
+            <h1>发票合并报销</h1>
+            <div class="status-line">
+              <span class="status-dot"></span>
+              本地处理
+              <span class="status-divider"></span>
+              不连接 AI/API
+            </div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="resetButton" class="button button-quiet" type="button">
+            <i data-lucide="rotate-ccw"></i>
+            清空
+          </button>
+          <button id="addFilesButton" class="button button-primary" type="button">
+            <i data-lucide="plus"></i>
+            添加发票
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="main-column" aria-labelledby="invoiceHeading">
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">当前批次</p>
+              <h2 id="invoiceHeading">发票明细</h2>
+            </div>
+            <div id="batchCounter" class="batch-counter">0 张</div>
+          </div>
+
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button">
+            <div class="drop-icon" aria-hidden="true">
+              <i data-lucide="upload"></i>
+            </div>
+            <div class="drop-copy">
+              <strong>选择或拖入发票 PDF</strong>
+              <span>支持一次添加多张</span>
+            </div>
+            <i class="drop-arrow" data-lucide="arrow-right"></i>
+          </div>
+          <input id="fileInput" type="file" accept="application/pdf,.pdf" multiple hidden />
+
+          <div id="noticeBar" class="notice-bar" hidden>
+            <i data-lucide="alert-triangle"></i>
+            <span id="noticeText"></span>
+          </div>
+
+          <div class="table-shell">
+            <table class="invoice-table">
+              <thead>
+                <tr>
+                  <th class="file-column">发票</th>
+                  <th>日期</th>
+                  <th>费用类别</th>
+                  <th>报销内容</th>
+                  <th class="amount-column">价税合计</th>
+                  <th class="status-column">状态</th>
+                  <th class="action-column"><span class="sr-only">操作</span></th>
+                </tr>
+              </thead>
+              <tbody id="invoiceTableBody">
+                <tr class="empty-row">
+                  <td colspan="7">尚未添加发票</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <aside class="summary-panel" aria-labelledby="summaryHeading">
+          <div class="summary-header">
+            <div>
+              <p class="section-kicker">自动汇总</p>
+              <h2 id="summaryHeading">报销单</h2>
+            </div>
+            <div class="privacy-icon" title="文件仅在当前浏览器中处理">
+              <i data-lucide="shield-check"></i>
+            </div>
+          </div>
+
+          <label class="field-label" for="reportDate">填单日期</label>
+          <input id="reportDate" class="date-input" type="date" />
+
+          <label class="toggle-row">
+            <span>
+              <strong>合并同类费用</strong>
+              <small>同一开票日期自动合计</small>
+            </span>
+            <input id="mergeToggle" type="checkbox" checked />
+            <span class="toggle-control" aria-hidden="true"></span>
+          </label>
+
+          <div class="summary-list" id="summaryList">
+            <div class="summary-empty">等待发票</div>
+          </div>
+
+          <div class="total-block">
+            <span>合计金额</span>
+            <strong id="grandTotal">¥0.00</strong>
+            <small id="totalMeta">0 张发票</small>
+          </div>
+
+          <div class="summary-actions">
+            <button id="previewButton" class="button button-secondary" type="button" disabled>
+              <i data-lucide="eye"></i>
+              预览
+            </button>
+            <button id="generateButton" class="button button-primary" type="button" disabled>
+              <i data-lucide="download"></i>
+              生成 PDF
+            </button>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="app-footer">
+        <span>数据状态：<strong id="dataStatus">未载入文件</strong></span>
+        <span>浏览器关闭后自动清空</span>
+      </footer>
+    </div>
+
+    <dialog id="previewDialog" class="preview-dialog">
+      <div class="dialog-header">
+        <div>
+          <p class="section-kicker">打印预览</p>
+          <h2>报销单首页</h2>
+        </div>
+        <button id="closePreviewButton" class="icon-button" type="button" title="关闭预览">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="preview-stage">
+        <img id="previewImage" alt="报销单首页预览" />
+      </div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>
