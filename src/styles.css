@@ -342,6 +342,58 @@ select:focus-visible,
   margin-top: 1px;
 }
 
+.merge-bar [hidden] { display: none; }
+
+.merge-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  font-size: 12px;
+}
+
+.merge-info {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-right: auto;
+  color: var(--muted);
+}
+
+.merge-info strong { color: var(--ink); font-size: 13px; }
+.merge-bar .button { min-height: 34px; padding: 0 12px; font-size: 12px; }
+.merge-bar:not([hidden]) + .table-shell { margin-top: 8px; }
+.text-action {
+  padding: 5px 0;
+  color: var(--green);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+.text-action:hover { text-decoration: underline; }
+#resetGroups { margin: 0 0 8px; }
+#rowLimit { color: var(--amber); font-size: 12px; }
+.invoice-table tr:has(.invoice-check:checked) { background: var(--green-soft); }
+.invoice-check {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 0 2px;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.invoice-check:disabled { cursor: not-allowed; }
+.file-cell:has(.invoice-check:not(:disabled)) { cursor: pointer; }
+.summary-item .text-action { justify-self: end; padding: 0; }
+.summary-item .group-kind { font-size: 11px; color: var(--green); }
+
 .table-shell {
   min-height: 250px;
   margin-top: 16px;
@@ -409,23 +461,6 @@ select:focus-visible,
 .file-cell {
   gap: 9px;
   min-width: 0;
-}
-
-.file-icon {
-  width: 30px;
-  height: 34px;
-  display: grid;
-  flex: 0 0 30px;
-  place-items: center;
-  color: #a43a3a;
-  background: var(--red-soft);
-  border: 1px solid #f0c7c4;
-  border-radius: 4px;
-}
-
-.file-icon svg {
-  width: 16px;
-  height: 16px;
 }
 
 .file-meta {
@@ -901,6 +936,9 @@ select:focus-visible,
   .summary-panel {
     padding: 16px;
   }
+
+  .merge-info { flex-basis: 100%; }
+  .merge-bar .button { flex: 1; padding: 0 6px; }
 
   .app-footer {
     align-items: flex-start;

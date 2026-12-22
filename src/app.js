@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Download,
   Eye,
-  FileText,
   LoaderCircle,
   Plus,
   ReceiptText,
@@ -28,7 +27,6 @@ const ICONS = {
   CheckCircle2,
   Download,
   Eye,
-  FileText,
   LoaderCircle,
   Plus,
   ReceiptText,
@@ -120,6 +118,13 @@ const elements = {
   generateButton: document.querySelector("#generateButton"),
   grandTotal: document.querySelector("#grandTotal"),
   invoiceTableBody: document.querySelector("#invoiceTableBody"),
+  mergeBar: document.querySelector("#mergeBar"),
+  selectionInfo: document.querySelector("#selectionInfo"),
+  clearSelection: document.querySelector("#clearSelection"),
+  selectCategory: document.querySelector("#selectCategory"),
+  mergeSelected: document.querySelector("#mergeSelected"),
+  resetGroups: document.querySelector("#resetGroups"),
+  rowLimit: document.querySelector("#rowLimit"),
   mergeToggle: document.querySelector("#mergeToggle"),
   noticeBar: document.querySelector("#noticeBar"),
   noticeText: document.querySelector("#noticeText"),
@@ -205,6 +210,26 @@ function bindEvents() {
   elements.invoiceTableBody.addEventListener("input", handleTableInput);
   elements.invoiceTableBody.addEventListener("change", handleTableChange);
   elements.invoiceTableBody.addEventListener("click", handleTableClick);
+  elements.clearSelection.addEventListener("click", () => selectInvoices([]));
+  elements.selectCategory.addEventListener("click", () => {
+    const category = selectedInvoices()[0]?.category;
+    selectInvoices(exportableInvoices().filter((invoice) => invoice.category === category));
+  });
+  elements.mergeSelected.addEventListener("click", mergeSelected);
+  elements.summaryList.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-split]");
+    if (!button) return;
+    const row = buildSummaryRows().find((item) => item.invoices[0].id === button.dataset.split);
+    if (!row) return;
+    // An explicit split must survive even when same-day auto merge is enabled.
+    for (const invoice of row.invoices) invoice.manualGroup = invoice.id;
+    selectInvoices([]);
+    showToast(`已拆分为 ${row.sheetCount} 行`);
+  });
+  elements.resetGroups.addEventListener("click", () => {
+    for (const invoice of state.invoices) invoice.manualGroup = null;
+    selectInvoices([]);
+  });
 
   elements.mergeToggle.addEventListener("change", () => {
     state.merge = elements.mergeToggle.checked;
@@ -229,6 +254,8 @@ async function addFiles(files) {
   for (const file of pdfFiles) {
     const invoice = {
       id: crypto.randomUUID(),
+      manualGroup: null,
+      selected: false,
       file,
       fileName: file.name,
       fileSize: file.size,
@@ -365,6 +392,43 @@ function refreshInvoiceStatus(invoice) {
   invoice.status = invoice.warnings.length ? "warning" : "ready";
 }
 
+function selectedInvoices() {
+  return exportableInvoices().filter((invoice) => invoice.selected);
+}
+
+function selectInvoices(invoices) {
+  const selection = new Set(invoices);
+  for (const invoice of state.invoices) invoice.selected = selection.has(invoice);
+  renderAll();
+}
+
+function mergeSelected() {
+  const selected = selectedInvoices();
+  if (selected.length < 2 || new Set(selected.map((invoice) => invoice.category)).size !== 1) return;
+  const group = crypto.randomUUID();
+  for (const invoice of selected) invoice.manualGroup = group;
+  selectInvoices([]);
+  showToast(`已将 ${selected.length} 张${categoryLabel(selected[0].category)}合并为一行`);
+}
+
+function renderSelection() {
+  const selected = selectedInvoices();
+  const count = selected.length;
+  const category = selected[0]?.category;
+  const mixed = selected.some((invoice) => invoice.category !== category);
+  elements.mergeBar.hidden = !state.invoices.length;
+  elements.clearSelection.hidden = !count;
+  elements.selectCategory.hidden = !count || mixed || !exportableInvoices().some(
+    (invoice) => invoice.category === category && !invoice.selected,
+  );
+  elements.selectCategory.textContent = `全选${categoryLabel(category)}`;
+  elements.mergeSelected.disabled = count < 2 || mixed;
+  elements.selectionInfo.textContent = !count
+    ? "勾选同类发票，可跨日期合并"
+    : mixed ? "费用类别不同，请只勾选同一类发票"
+    : `已选 ${count} 张${categoryLabel(category)} · ${formatCurrency(sum(selected.map((item) => item.amountCents)))}`;
+}
+
 function handleTableInput(event) {
   const field = event.target.dataset.field;
   const invoice = invoiceForElement(event.target);
@@ -383,10 +447,19 @@ function handleTableInput(event) {
 function handleTableChange(event) {
   const field = event.target.dataset.field;
   const invoice = invoiceForElement(event.target);
+  if (invoice && event.target.matches(".invoice-check")) {
+    invoice.selected = event.target.checked;
+    renderSelection();
+    return;
+  }
   if (!field || !invoice) return;
 
   if (field === "date") invoice.invoiceDate = event.target.value;
   if (field === "category") {
+    if (invoice.manualGroup && invoice.category !== event.target.value) {
+      invoice.manualGroup = null;
+      showToast("类别已更改，该发票已移出手动分组");
+    }
     invoice.category = event.target.value;
     if (invoice.autoContent) invoice.content = categoryLabel(invoice.category);
   }
@@ -427,6 +500,7 @@ function renderAll() {
 }
 
 function renderInvoiceTable() {
+  const eligible = new Set(exportableInvoices());
   if (!state.invoices.length) {
     elements.invoiceTableBody.innerHTML = `
       <tr class="empty-row">
@@ -439,16 +513,18 @@ function renderInvoiceTable() {
         const status = STATUS_CONFIG[invoice.status] || STATUS_CONFIG.warning;
         const rowClass = invoice.status === "duplicate" ? "is-duplicate" : invoice.status === "error" ? "is-error" : "";
         const disabled = invoice.status === "loading" ? "disabled" : "";
+        if (!eligible.has(invoice)) invoice.selected = false;
         return `
           <tr data-id="${invoice.id}" class="${rowClass}">
             <td>
-              <div class="file-cell">
-                <span class="file-icon"><i data-lucide="file-text"></i></span>
+              <label class="file-cell">
+                <input type="checkbox" class="invoice-check" aria-label="选择 ${escapeHtml(invoice.fileName)}"
+                  ${invoice.selected ? "checked" : ""} ${eligible.has(invoice) ? "" : "disabled"} />
                 <span class="file-meta">
                   <span class="file-name" title="${escapeHtml(invoice.fileName)}">${escapeHtml(invoice.fileName)}</span>
                   <span class="file-number">${escapeHtml(invoice.invoiceNumber || formatFileSize(invoice.fileSize))}</span>
                 </span>
-              </div>
+              </label>
             </td>
             <td>
               <input class="cell-input" data-field="date" type="date" value="${escapeHtml(invoice.invoiceDate)}" ${disabled} />
@@ -483,14 +559,15 @@ function renderInvoiceTable() {
       .join("");
   }
 
-  const activeCount = exportableInvoices().length;
-  elements.batchCounter.textContent = `${activeCount} 张`;
+  elements.batchCounter.textContent = `${eligible.size} 张`;
   elements.dataStatus.textContent = state.invoices.length
     ? `${state.invoices.length} 个文件，仅保存在当前页面`
     : "未载入文件";
 }
 
 function renderSummary() {
+  renderSelection();
+  elements.resetGroups.hidden = !state.invoices.some((invoice) => invoice.manualGroup);
   const rows = buildSummaryRows();
   const totalCents = rows.reduce((sum, row) => sum + row.amountCents, 0);
   const invoices = exportableInvoices();
@@ -504,7 +581,10 @@ function renderSummary() {
           <div class="summary-item">
             <strong title="${escapeHtml(row.content)}">${escapeHtml(row.content)}</strong>
             <strong class="summary-amount">${formatCurrency(row.amountCents)}</strong>
-            <small>${formatDateForDisplay(row.expenseDate)} · ${row.sheetCount} 张 · ${escapeHtml(row.attachmentLabel)}</small>
+            <small>${escapeHtml(row.dateLabel)} · ${row.sheetCount} 张 · ${escapeHtml(row.attachmentLabel)}</small>
+            ${row.sheetCount > 1 ? `
+              <span class="group-kind">${row.manual ? "手动合并" : "自动合并"}</span>
+              <button type="button" class="text-action" data-split="${row.invoices[0].id}">拆分</button>` : ""}
           </div>
         `,
       )
@@ -513,8 +593,9 @@ function renderSummary() {
 
   elements.grandTotal.textContent = formatCurrency(totalCents);
   elements.totalMeta.textContent = `${invoices.length} 张发票 · ${rows.length} 行费用`;
-  elements.previewButton.disabled = !rows.length;
-  elements.generateButton.disabled = !rows.length || state.invoices.some((invoice) => invoice.status === "loading");
+  elements.rowLimit.hidden = rows.length <= 8;
+  elements.previewButton.disabled = !rows.length || rows.length > 8;
+  elements.generateButton.disabled = elements.previewButton.disabled || state.invoices.some((invoice) => invoice.status === "loading");
 }
 
 function renderNotice() {
@@ -531,39 +612,48 @@ function buildSummaryRows() {
   const invoices = exportableInvoices();
   const attachmentIndex = new Map(invoices.map((invoice, index) => [invoice.id, index + 1]));
 
-  if (!state.merge) {
-    return invoices.map((invoice) => ({
-      expenseDate: invoice.invoiceDate,
-      category: invoice.category,
-      content: contentForInvoices([invoice]),
-      sheetCount: 1,
-      amountCents: invoice.amountCents,
-      invoices: [invoice],
-      attachmentLabel: `附件${attachmentIndex.get(invoice.id)}`,
-    }));
-  }
-
   const groups = new Map();
   for (const invoice of invoices) {
-    const key = `${invoice.invoiceDate}|${invoice.category}`;
+    const key = invoice.manualGroup || (state.merge ? `${invoice.invoiceDate}|${invoice.category}` : invoice.id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(invoice);
   }
 
-  return [...groups.values()].map((groupInvoices) => ({
-    expenseDate: groupInvoices[0].invoiceDate,
-    category: groupInvoices[0].category,
-    content: contentForInvoices(groupInvoices),
-    sheetCount: groupInvoices.length,
-    amountCents: groupInvoices.reduce((sum, invoice) => sum + invoice.amountCents, 0),
-    invoices: groupInvoices,
-    attachmentLabel: groupInvoices.map((invoice) => `附件${attachmentIndex.get(invoice.id)}`).join("、"),
-  }));
+  return [...groups.values()].map((members) => {
+    const dates = [...new Set(members.map((invoice) => invoice.invoiceDate))].sort();
+    const first = dates[0];
+    const last = dates.at(-1);
+    const showYear = first.slice(0, 4) !== last.slice(0, 4);
+    const dateLabel = dates.length === 1 ? formatDateForDisplay(first) :
+      [first, last].map((date) => showYear ? date : formatDateForDisplay(date)).join("至");
+    return {
+      expenseDate: dates.length === 1 ? first : null,
+      dateLabel,
+      manual: Boolean(members[0].manualGroup),
+      category: members[0].category,
+      content: contentForInvoices(members),
+      sheetCount: members.length,
+      amountCents: sum(members.map((invoice) => invoice.amountCents)),
+      invoices: members,
+      attachmentLabel: formatAttachments(members.map((invoice) => attachmentIndex.get(invoice.id))),
+    };
+  });
+}
+
+function formatAttachments(numbers) {
+  const ranges = [];
+  for (let i = 0; i < numbers.length; i++) {
+    const start = numbers[i];
+    while (numbers[i + 1] === numbers[i] + 1) i++;
+    ranges.push(start === numbers[i] ? String(start) : `${start}-${numbers[i]}`);
+  }
+  return `附件${ranges.join("、")}`;
 }
 
 function contentForInvoices(invoices) {
   const first = invoices[0];
-  const baseContent = first.content || categoryLabel(first.category);
+  const labels = new Set(invoices.map((item) => item.content.trim() || categoryLabel(item.category)));
+  const baseContent = [...labels].join("、");
   if (first.category !== "COMMUNICATION" || baseContent.includes("（")) return baseContent;
 
   const periods = [...new Set(invoices.map((invoice) => invoice.billingPeriod).filter(Boolean))].sort();
@@ -736,15 +826,15 @@ function createCoverCanvas(rows, reportId) {
   rows.forEach((row, index) => {
     const rowTop = header2Bottom - index * rowHeight;
     const rowBottom = rowTop - rowHeight;
-    const [, expenseMonth, expenseDay] = row.expenseDate.split("-");
-    drawTextInCell(context, expenseMonth, x[0], rowBottom, widths[0], rowHeight, 8.5);
-    drawTextInCell(context, expenseDay, x[1], rowBottom, widths[1], rowHeight, 8.5);
-    drawLeftTextInCell(context, row.content, x[2], rowBottom, widths[2], rowHeight, 9.5, 650);
+    const [, expenseMonth, expenseDay] = row.expenseDate?.split("-") ?? [];
+    drawTextInCell(context, expenseMonth || "—", x[0], rowBottom, widths[0], rowHeight, 8.5);
+    drawTextInCell(context, expenseDay || "—", x[1], rowBottom, widths[1], rowHeight, 8.5);
+    const description = row.expenseDate ? row.content : `${row.content}（${row.dateLabel}）`;
+    drawLeftTextInCell(context, description, x[2], rowBottom, widths[2], rowHeight, 9.5, 650);
     drawTextInCell(context, String(row.sheetCount), x[3], rowBottom, widths[3], rowHeight, 9);
     amountToCells(row.amountCents).forEach((value, offset) => {
       drawTextInCell(context, value, x[4 + offset], rowBottom, widths[4 + offset], rowHeight, 8.5, 500, false);
     });
-    drawTextInCell(context, row.attachmentLabel, x[13], rowBottom, widths[13], rowHeight, 8);
   });
 
   drawLeftTextInCell(
@@ -809,7 +899,7 @@ function drawTextInCell(context, text, left, bottom, width, height, size, weight
   }
   context.textAlign = "center";
   context.textBaseline = "middle";
-  context.fillText(text, left + width / 2, pageY(bottom + height / 2 + 0.5));
+  context.fillText(text, left + width / 2, pageY(bottom + height / 2 + 0.5), width - 6);
 }
 
 function drawLeftTextInCell(context, text, left, bottom, width, height, size, weight = 400, padding = 4) {
@@ -821,7 +911,7 @@ function drawLeftTextInCell(context, text, left, bottom, width, height, size, we
   }
   context.textAlign = "left";
   context.textBaseline = "middle";
-  context.fillText(text, left + padding, pageY(bottom + height / 2 + 0.5));
+  context.fillText(text, left + padding, pageY(bottom + height / 2 + 0.5), width - padding * 2);
 }
 
 function drawCenteredText(context, text, x, pdfY) {

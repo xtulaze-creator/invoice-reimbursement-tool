@@ -66,6 +66,16 @@
             <span id="noticeText"></span>
           </div>
 
+          <div class="merge-bar" id="mergeBar" hidden>
+            <div class="merge-info">
+              <strong>手动合并</strong>
+              <span id="selectionInfo" aria-live="polite"></span>
+            </div>
+            <button type="button" class="text-action" id="clearSelection" hidden>取消选择</button>
+            <button type="button" class="button button-secondary" id="selectCategory" hidden></button>
+            <button type="button" class="button button-primary" id="mergeSelected" disabled>合并所选</button>
+          </div>
+
           <div class="table-shell">
             <table class="invoice-table">
               <thead>
@@ -104,13 +114,14 @@
 
           <label class="toggle-row">
             <span>
-              <strong>合并同类费用</strong>
-              <small>同一开票日期自动合计</small>
+              <strong>自动合并同日同类费用</strong>
+              <small>不影响手动分组</small>
             </span>
             <input id="mergeToggle" type="checkbox" checked />
             <span class="toggle-control" aria-hidden="true"></span>
           </label>
 
+          <button type="button" class="text-action" id="resetGroups" hidden>清除手动分组</button>
           <div class="summary-list" id="summaryList">
             <div class="summary-empty">等待发票</div>
           </div>
@@ -121,6 +132,7 @@
             <small id="totalMeta">0 张发票</small>
           </div>
 
+          <p id="rowLimit" hidden>报销单最多 8 行，请先合并费用或分批生成。</p>
           <div class="summary-actions">
             <button id="previewButton" class="button button-secondary" type="button" disabled>
               <i data-lucide="eye"></i>
