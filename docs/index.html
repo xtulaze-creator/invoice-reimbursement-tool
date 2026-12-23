@@ -9,8 +9,8 @@
     />
     <meta name="theme-color" content="#176b4d" />
     <title>发票合并报销工具</title>
-    <script type="module" crossorigin src="./assets/index-BvKyg5rk.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-bsi50He0.css">
+    <script type="module" crossorigin src="./assets/index-B0WXJlbh.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DnDQ10gu.css">
   </head>
   <body>
     <div id="app">
@@ -48,6 +48,10 @@
               <p class="section-kicker">当前批次</p>
               <h2 id="invoiceHeading">发票明细</h2>
             </div>
+            <div class="mode-switch" role="group" aria-label="报销类型">
+              <button type="button" data-mode="normal" aria-pressed="true">普通报销</button>
+              <button type="button" data-mode="travel" aria-pressed="false">出差报销</button>
+            </div>
             <div id="batchCounter" class="batch-counter">0 张</div>
           </div>
 
@@ -57,7 +61,7 @@
             </div>
             <div class="drop-copy">
               <strong>选择或拖入发票 PDF</strong>
-              <span>支持一次添加多张</span>
+              <span>支持批量添加，切换报销类型时保留已上传的发票</span>
             </div>
             <i class="drop-arrow" data-lucide="arrow-right"></i>
           </div>
@@ -68,9 +72,18 @@
             <span id="noticeText"></span>
           </div>
 
+          <form id="travelInfo" hidden autocomplete="off">
+            <strong>出差旅费报销单</strong>
+            <p>分别勾选去程或返程的车票，合并后可改日期和起止地。餐费、打车费等按报销栏目自动合并。</p>
+            <div class="trip-fields">
+              <label>部门<input class="cell-input" name="department" maxlength="20" /></label>
+              <label>出差人<input class="cell-input" name="traveler" maxlength="16" /></label>
+              <label>出差事由<input class="cell-input" name="reason" maxlength="45" /></label>
+            </div>
+          </form>
           <div class="merge-bar" id="mergeBar" hidden>
             <div class="merge-info">
-              <strong>手动合并</strong>
+              <strong id="mergeTitle">手动合并</strong>
               <span id="selectionInfo" aria-live="polite"></span>
             </div>
             <button type="button" class="text-action" id="clearSelection" hidden>取消选择</button>
@@ -85,8 +98,8 @@
                   <th class="file-column">发票</th>
                   <th>日期</th>
                   <th>费用类别</th>
-                  <th>报销内容</th>
-                  <th class="amount-column">价税合计</th>
+                  <th id="contentLabel">报销内容</th>
+                  <th class="amount-column">报销金额（元）</th>
                   <th class="status-column">状态</th>
                   <th class="action-column"><span class="sr-only">操作</span></th>
                 </tr>
@@ -128,8 +141,12 @@
             <div class="summary-empty">等待发票</div>
           </div>
 
+          <div id="travelTotals" hidden aria-live="polite">
+            <div>合计 · 车船机费<strong id="fareTotal"></strong></div>
+            <div>小计 · 其他费用<strong id="costTotal"></strong></div>
+          </div>
           <div class="total-block">
-            <span>合计金额</span>
+            <span id="grandLabel">合计金额</span>
             <strong id="grandTotal">¥0.00</strong>
             <small id="totalMeta">0 张发票</small>
           </div>

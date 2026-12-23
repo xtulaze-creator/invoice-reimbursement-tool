@@ -1,6 +1,9 @@
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { PDFDocument } from "pdf-lib";
+import { A4, appendInvoiceSheets, planInvoiceSheets } from "./invoice-sheets.js";
+import { costIndex, otherCosts, readRailTicket, makeJourney, travelTotals } from "./rail.js";
+import { drawTravelCover } from "./travel-cover.js";
 import {
   AlertTriangle,
   ArrowRight,
@@ -38,6 +41,7 @@ const ICONS = {
 };
 
 const CATEGORY_RULES = [
+  { id: "RAIL", label: "火车票", keywords: ["铁路电子客票", "铁路电子发票"] },
   {
     id: "MEAL",
     label: "餐费",
@@ -105,10 +109,20 @@ const STATUS_CONFIG = {
 
 const state = {
   invoices: [],
+  mode: null,
   merge: true,
 };
 
 const elements = {
+  modes: document.querySelectorAll("[data-mode]"),
+  travelTotals: document.querySelector("#travelTotals"),
+  fareTotal: document.querySelector("#fareTotal"),
+  costTotal: document.querySelector("#costTotal"),
+  grandLabel: document.querySelector("#grandLabel"),
+  mergeTitle: document.querySelector("#mergeTitle"),
+  travelInfo: document.querySelector("#travelInfo"),
+  summaryHeading: document.querySelector("#summaryHeading"),
+  contentLabel: document.querySelector("#contentLabel"),
   addFilesButton: document.querySelector("#addFilesButton"),
   batchCounter: document.querySelector("#batchCounter"),
   closePreviewButton: document.querySelector("#closePreviewButton"),
@@ -178,6 +192,13 @@ function initialize() {
 }
 
 function bindEvents() {
+  for (const button of elements.modes) {
+    button.addEventListener("click", () => {
+      state.mode = button.dataset.mode;
+      selectInvoices([]);
+    });
+  }
+  elements.travelInfo.addEventListener("submit", (event) => event.preventDefault());
   elements.addFilesButton.addEventListener("click", () => elements.fileInput.click());
   elements.dropZone.addEventListener("click", () => elements.fileInput.click());
   elements.dropZone.addEventListener("keydown", (event) => {
@@ -213,7 +234,7 @@ function bindEvents() {
   elements.clearSelection.addEventListener("click", () => selectInvoices([]));
   elements.selectCategory.addEventListener("click", () => {
     const category = selectedInvoices()[0]?.category;
-    selectInvoices(exportableInvoices().filter((invoice) => invoice.category === category));
+    selectInvoices(selectableInvoices().filter((invoice) => invoice.category === category));
   });
   elements.mergeSelected.addEventListener("click", mergeSelected);
   elements.summaryList.addEventListener("click", (event) => {
@@ -222,7 +243,8 @@ function bindEvents() {
     const row = buildSummaryRows().find((item) => item.invoices[0].id === button.dataset.split);
     if (!row) return;
     // An explicit split must survive even when same-day auto merge is enabled.
-    for (const invoice of row.invoices) invoice.manualGroup = invoice.id;
+    if (travelMode()) splitJourney(row.invoices[0].trip);
+    else for (const invoice of row.invoices) invoice.manualGroup = invoice.id;
     selectInvoices([]);
     showToast(`已拆分为 ${row.sheetCount} 行`);
   });
@@ -291,6 +313,8 @@ async function parseInvoice(invoice) {
 
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer.slice(0)),
+      cMapUrl: new URL("./cmaps/", document.baseURI).href,
+      cMapPacked: true,
       isEvalSupported: false,
       useWorkerFetch: false,
     });
@@ -298,28 +322,31 @@ async function parseInvoice(invoice) {
     invoice.pageCount = pdf.numPages;
 
     const pageTexts = [];
+    let rail;
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
-      pageTexts.push(content.items.map((item) => item.str).join(" "));
+      const text = content.items.map((item) => item.str).join(" ");
+      pageTexts.push(text);
+      if (classifyExpense(text) === "RAIL") rail = readRailTicket(content.items);
     }
     await loadingTask.destroy();
 
     invoice.rawText = pageTexts.join("\n");
     const extracted = extractInvoiceFields(invoice.rawText);
     invoice.invoiceNumber = extracted.invoiceNumber;
-    invoice.invoiceDate = extracted.invoiceDate || invoice.invoiceDate;
+    invoice.issueDate = extracted.invoiceDate;
+    invoice.rail = rail || {};
+    invoice.invoiceDate = rail ? rail.departure : extracted.invoiceDate || invoice.invoiceDate;
     invoice.billingPeriod = extracted.billingPeriod;
-    invoice.amountCents = extracted.amountCents;
-    invoice.category = classifyExpense(invoice.rawText);
+    invoice.amountCents = rail ? parseMoneyToCents(rail.fare) : extracted.amountCents;
+    invoice.category = rail ? "RAIL" : classifyExpense(invoice.rawText);
     invoice.content = categoryLabel(invoice.category);
     invoice.warnings = [];
 
     if (!invoice.rawText.trim()) invoice.warnings.push("未检测到文字层");
     if (!invoice.invoiceNumber) invoice.warnings.push("未识别发票号码");
-    if (!extracted.invoiceDate) invoice.warnings.push("未识别开票日期");
-    if (!invoice.amountCents) invoice.warnings.push("未识别价税合计");
-    if (invoice.category === "OTHER") invoice.warnings.push("请确认费用类别");
+    if (!rail && !extracted.invoiceDate) invoice.warnings.push("未识别开票日期");
     refreshInvoiceStatus(invoice);
   } catch (error) {
     console.error("PDF invoice parsing failed", error);
@@ -389,11 +416,31 @@ function markDuplicates() {
 
 function refreshInvoiceStatus(invoice) {
   if (invoice.status === "error") return;
+  const rail = invoice.category === "RAIL";
+  invoice.warnings = invoice.warnings.filter((warning) => ["未检测到文字层", "未识别发票号码"].includes(warning));
+  if (!invoice.invoiceDate || (!rail && !invoice.issueDate && !invoice.dateConfirmed)) invoice.warnings.push(rail ? "请补填乘车日期" : "未识别开票日期");
+  if (!invoice.amountCents) invoice.warnings.push(rail ? "请核实票价，退票或手续费请单独处理" : "未识别价税合计");
+  if (rail && !(invoice.rail.from && invoice.rail.to && invoice.rail.train)) invoice.warnings.push("请核对出发站、到达站和车次");
+  if (invoice.category === "OTHER") invoice.warnings.push("请确认费用类别");
   invoice.status = invoice.warnings.length ? "warning" : "ready";
 }
 
+function travelMode() {
+  if (state.mode) return state.mode === "travel";
+  return state.invoices.some((item) => item.category === "RAIL" && !["error", "duplicate", "loading"].includes(item.status));
+}
+
+function splitJourney(trip) {
+  if (!trip) return;
+  for (const item of state.invoices) if (item.trip === trip) item.trip = null;
+}
+
+function selectableInvoices() {
+  return exportableInvoices().filter(item => !travelMode() || (item.category === "RAIL" && !item.trip));
+}
+
 function selectedInvoices() {
-  return exportableInvoices().filter((invoice) => invoice.selected);
+  return selectableInvoices().filter((invoice) => invoice.selected);
 }
 
 function selectInvoices(invoices) {
@@ -405,8 +452,13 @@ function selectInvoices(invoices) {
 function mergeSelected() {
   const selected = selectedInvoices();
   if (selected.length < 2 || new Set(selected.map((invoice) => invoice.category)).size !== 1) return;
-  const group = crypto.randomUUID();
-  for (const invoice of selected) invoice.manualGroup = group;
+  if (travelMode()) {
+    const trip = makeJourney(selected);
+    for (const invoice of selected) invoice.trip = trip;
+  } else {
+    const group = crypto.randomUUID();
+    for (const invoice of selected) invoice.manualGroup = group;
+  }
   selectInvoices([]);
   showToast(`已将 ${selected.length} 张${categoryLabel(selected[0].category)}合并为一行`);
 }
@@ -416,30 +468,36 @@ function renderSelection() {
   const count = selected.length;
   const category = selected[0]?.category;
   const mixed = selected.some((invoice) => invoice.category !== category);
-  elements.mergeBar.hidden = !state.invoices.length;
+  const travel = travelMode();
+  elements.mergeBar.hidden = !state.invoices.length || (travel && !state.invoices.some(i => i.category === "RAIL"));
+  elements.mergeTitle.textContent = travel ? "合并行程" : "手动合并";
+  elements.mergeSelected.textContent = travel ? "合并为一段" : "合并所选";
   elements.clearSelection.hidden = !count;
-  elements.selectCategory.hidden = !count || mixed || !exportableInvoices().some(
+  elements.selectCategory.hidden = !count || mixed || !selectableInvoices().some(
     (invoice) => invoice.category === category && !invoice.selected,
   );
   elements.selectCategory.textContent = `全选${categoryLabel(category)}`;
   elements.mergeSelected.disabled = count < 2 || mixed;
   elements.selectionInfo.textContent = !count
-    ? "勾选同类发票，可跨日期合并"
+    ? (travel ? "勾选同一方向的车票，去程和返程分开合并" : "勾选同类发票，可跨日期合并")
     : mixed ? "费用类别不同，请只勾选同一类发票"
     : `已选 ${count} 张${categoryLabel(category)} · ${formatCurrency(sum(selected.map((item) => item.amountCents)))}`;
 }
+
+const journeyFields = ["from", "to", "train", "arrival", "departure"];
 
 function handleTableInput(event) {
   const field = event.target.dataset.field;
   const invoice = invoiceForElement(event.target);
   if (!field || !invoice) return;
+  if (journeyFields.includes(field)) (invoice.trip || invoice.rail)[field] = event.target.value.trim();
 
   if (field === "content") {
     invoice.content = event.target.value;
     invoice.autoContent = false;
   }
   if (field === "amount") {
-    invoice.amountCents = parseMoneyToCents(event.target.value);
+    invoice.amountCents = enteredCents(event.target.value);
   }
   renderSummary();
 }
@@ -454,36 +512,59 @@ function handleTableChange(event) {
   }
   if (!field || !invoice) return;
 
-  if (field === "date") invoice.invoiceDate = event.target.value;
+  if (field === "date") {
+    invoice.invoiceDate = event.target.value;
+    invoice.dateConfirmed = true;
+  }
+  if (journeyFields.includes(field)) (invoice.trip || invoice.rail)[field] = event.target.value.trim();
   if (field === "category") {
+    if (invoice.category !== event.target.value) splitJourney(invoice.trip);
     if (invoice.manualGroup && invoice.category !== event.target.value) {
       invoice.manualGroup = null;
       showToast("类别已更改，该发票已移出手动分组");
     }
+    if (event.target.value === "RAIL" && invoice.category !== "RAIL") invoice.invoiceDate = invoice.rail.departure || "";
+    if (event.target.value !== "RAIL" && invoice.category === "RAIL") {
+      invoice.rail.departure = invoice.invoiceDate;
+      invoice.invoiceDate = invoice.issueDate || "";
+    }
     invoice.category = event.target.value;
     if (invoice.autoContent) invoice.content = categoryLabel(invoice.category);
   }
-  if (field === "amount") invoice.amountCents = parseMoneyToCents(event.target.value);
+  if (field === "amount") invoice.amountCents = enteredCents(event.target.value);
 
-  invoice.warnings = invoice.warnings.filter(
-    (warning) =>
-      !warning.startsWith("未识别开票日期") &&
-      !warning.startsWith("未识别价税合计") &&
-      !warning.startsWith("请确认费用类别"),
-  );
-  if (!invoice.invoiceDate) invoice.warnings.push("未识别开票日期");
-  if (!invoice.amountCents) invoice.warnings.push("未识别价税合计");
-  if (invoice.category === "OTHER") invoice.warnings.push("请确认费用类别");
-  refreshInvoiceStatus(invoice);
   markDuplicates();
-  renderAll();
+  if (journeyFields.includes(field) || ["amount", "content", "date"].includes(field)) {
+    const row = event.target.closest("tr");
+    const mainRow = row.classList.contains("rail-detail") ? row.previousElementSibling : row;
+    const badge = mainRow.querySelector(".status-badge");
+    const checkbox = mainRow.querySelector(".invoice-check");
+    checkbox.disabled = !selectableInvoices().includes(invoice);
+    if (checkbox.disabled) invoice.selected = checkbox.checked = false;
+    elements.batchCounter.textContent = `${exportableInvoices().length} 张`;
+    if (field === "amount" && invoice.amountCents) event.target.value = formatCentsPlain(invoice.amountCents);
+    if (field === "date" && travelMode() && invoice.trip && invoice.trip.departure === undefined) {
+      const members = state.invoices.filter(item => item.trip === invoice.trip);
+      const dateBox = elements.invoiceTableBody.querySelector(`tr.rail-detail[data-id="${members[0].id}"] [data-field="departure"]`);
+      if (dateBox) dateBox.value = members.map(item => item.invoiceDate).sort()[0];
+    }
+    const status = STATUS_CONFIG[invoice.status];
+    badge.className = `status-badge ${status.className}`;
+    badge.title = invoice.warnings.join("；");
+    badge.innerHTML = `<i data-lucide="${status.icon}"></i>${status.label}`;
+    renderIcons();
+    renderSummary();
+    renderNotice();
+  } else renderAll();
 }
 
 function handleTableClick(event) {
   const button = event.target.closest("[data-action='remove']");
   if (!button) return;
+  splitJourney(invoiceForElement(button)?.trip);
   state.invoices = state.invoices.filter((invoice) => invoice.id !== button.dataset.id);
   markDuplicates();
+  if (!state.invoices.length) elements.travelInfo.reset();
   renderAll();
 }
 
@@ -501,6 +582,20 @@ function renderAll() {
 
 function renderInvoiceTable() {
   const eligible = new Set(exportableInvoices());
+  const travel = travelMode();
+  const selectable = new Set(selectableInvoices());
+  const trips = new Map();
+  for (const item of state.invoices) {
+    if (!item.trip) continue;
+    if (!trips.has(item.trip)) trips.set(item.trip, []);
+    trips.get(item.trip).push(item);
+  }
+  for (const button of elements.modes) button.setAttribute("aria-pressed", String(button.dataset.mode === (travel ? "travel" : "normal")));
+  elements.travelInfo.hidden = !travel;
+  elements.invoiceTableBody.classList.toggle("travel-mode", travel);
+  elements.contentLabel.textContent = travel ? "报销栏目" : "报销内容";
+  elements.summaryHeading.textContent = travel ? "出差旅费报销单" : "报销单";
+  elements.mergeToggle.closest("label").hidden = travel;
   if (!state.invoices.length) {
     elements.invoiceTableBody.innerHTML = `
       <tr class="empty-row">
@@ -512,22 +607,29 @@ function renderInvoiceTable() {
       .map((invoice) => {
         const status = STATUS_CONFIG[invoice.status] || STATUS_CONFIG.warning;
         const rowClass = invoice.status === "duplicate" ? "is-duplicate" : invoice.status === "error" ? "is-error" : "";
-        const disabled = invoice.status === "loading" ? "disabled" : "";
-        if (!eligible.has(invoice)) invoice.selected = false;
+        const disabled = ["loading", "error"].includes(invoice.status) ? "disabled" : "";
+        const isRail = invoice.category === "RAIL";
+        const trip = travel && invoice.trip;
+        const members = trips.get(trip);
+        const journey = trip || invoice.rail;
+        const fields = trip ? [["departure", "报销出发日期"], ["from", "出发地"], ["to", "到达地"], ["arrival", "到达日期（选填）"]] :
+          [["from", "出发地"], ["to", "到达地"], ["train", "车次"], ["arrival", "到达日期（选填）"]];
+        if (!selectable.has(invoice)) invoice.selected = false;
         return `
           <tr data-id="${invoice.id}" class="${rowClass}">
             <td>
               <label class="file-cell">
                 <input type="checkbox" class="invoice-check" aria-label="选择 ${escapeHtml(invoice.fileName)}"
-                  ${invoice.selected ? "checked" : ""} ${eligible.has(invoice) ? "" : "disabled"} />
+                  ${invoice.selected ? "checked" : ""} ${selectable.has(invoice) ? "" : "disabled"} />
                 <span class="file-meta">
                   <span class="file-name" title="${escapeHtml(invoice.fileName)}">${escapeHtml(invoice.fileName)}</span>
                   <span class="file-number">${escapeHtml(invoice.invoiceNumber || formatFileSize(invoice.fileSize))}</span>
+                  ${isRail && travel ? `<span class="trip-source">${escapeHtml([invoice.rail.from, invoice.rail.to].filter(Boolean).join(" → "))} ${escapeHtml(invoice.rail.train)}</span>` : ""}
                 </span>
               </label>
             </td>
             <td>
-              <input class="cell-input" data-field="date" type="date" value="${escapeHtml(invoice.invoiceDate)}" ${disabled} />
+              <input class="cell-input" data-field="date" aria-label="${isRail ? '乘车日期' : '开票日期'}" type="date" value="${escapeHtml(invoice.invoiceDate)}" ${disabled} />
             </td>
             <td>
               <select class="cell-select" data-field="category" ${disabled}>
@@ -537,7 +639,8 @@ function renderInvoiceTable() {
               </select>
             </td>
             <td>
-              <input class="cell-input" data-field="content" type="text" value="${escapeHtml(invoice.content)}" ${disabled} />
+              ${travel ? (trip ? `行程 ${[...trips.keys()].indexOf(trip) + 1} · 已合并` : isRail ? "车、船、机费" : otherCosts[costIndex(invoice.category)]) :
+                `<input class="cell-input" data-field="content" type="text" value="${escapeHtml(invoice.content)}" ${disabled} />`}
             </td>
             <td>
               <input class="cell-input amount-input" data-field="amount" inputmode="decimal" type="text" value="${invoice.amountCents ? formatCentsPlain(invoice.amountCents) : ""}" placeholder="0.00" ${disabled} />
@@ -554,6 +657,14 @@ function renderInvoiceTable() {
               </button>
             </td>
           </tr>
+          ${travel && isRail && invoice.status !== "duplicate" && (!trip || members[0] === invoice) ? `<tr class="rail-detail ${trip ? 'group-detail' : ''}" data-id="${invoice.id}"><td colspan="7">
+            <div class="rail-fields">
+              ${trip ? `<strong>合并行程 · ${members.length} 张<br><span data-trip-amount></span></strong>` : `<span>上方日期为乘车日<br>开票日：${escapeHtml(invoice.issueDate || "未识别")}</span>`}
+              ${fields.map(([key, label]) => {
+                const fieldValue = key === "departure" ? journey.departure ?? members.map(item => item.invoiceDate).sort()[0] : journey[key];
+                return `<label>${label}<input class="cell-input" type="${['departure','arrival'].includes(key) ? 'date' : 'text'}" data-field="${key}" value="${escapeHtml(fieldValue)}" maxlength="14" /></label>`;
+              }).join("")}
+            </div></td></tr>` : ""}
         `;
       })
       .join("");
@@ -567,9 +678,19 @@ function renderInvoiceTable() {
 
 function renderSummary() {
   renderSelection();
-  elements.resetGroups.hidden = !state.invoices.some((invoice) => invoice.manualGroup);
+  const travel = travelMode();
+  elements.resetGroups.hidden = travel || !state.invoices.some((invoice) => invoice.manualGroup);
   const rows = buildSummaryRows();
-  const totalCents = rows.reduce((sum, row) => sum + row.amountCents, 0);
+  const totals = travelTotals(rows);
+  for (const label of elements.invoiceTableBody.querySelectorAll("[data-trip-amount]")) {
+    const trip = invoiceForElement(label).trip;
+    const row = rows.find(item => item.journey === trip);
+    label.textContent = row ? formatCurrency(row.amountCents) : "待补全";
+  }
+  elements.travelTotals.hidden = !travel;
+  elements.fareTotal.textContent = formatCurrency(totals.fare);
+  elements.costTotal.textContent = formatCurrency(totals.costs);
+  elements.grandLabel.textContent = travel ? "报销金额" : "合计金额";
   const invoices = exportableInvoices();
 
   if (!rows.length) {
@@ -582,7 +703,7 @@ function renderSummary() {
             <strong title="${escapeHtml(row.content)}">${escapeHtml(row.content)}</strong>
             <strong class="summary-amount">${formatCurrency(row.amountCents)}</strong>
             <small>${escapeHtml(row.dateLabel)} · ${row.sheetCount} 张 · ${escapeHtml(row.attachmentLabel)}</small>
-            ${row.sheetCount > 1 ? `
+            ${(!travel || row.journey) && row.sheetCount > 1 ? `
               <span class="group-kind">${row.manual ? "手动合并" : "自动合并"}</span>
               <button type="button" class="text-action" data-split="${row.invoices[0].id}">拆分</button>` : ""}
           </div>
@@ -591,11 +712,28 @@ function renderSummary() {
       .join("");
   }
 
-  elements.grandTotal.textContent = formatCurrency(totalCents);
-  elements.totalMeta.textContent = `${invoices.length} 张发票 · ${rows.length} 行费用`;
-  elements.rowLimit.hidden = rows.length <= 8;
-  elements.previewButton.disabled = !rows.length || rows.length > 8;
+  elements.grandTotal.textContent = formatCurrency(totals.total);
+  const attachmentPages = planInvoiceSheets(invoices).pageCount;
+  const layout = invoices.some(item => item.category === "RAIL") ? "火车票占 ¼ 页，普通发票占 ½ 页" : "发票上下两联";
+  elements.totalMeta.textContent = `${invoices.length} 张发票 · ${rows.length} 行费用` +
+    (attachmentPages ? ` · 共 ${1 + attachmentPages} 页（含首页，${layout}）` : "");
+  const issue = reportProblem(rows);
+  elements.rowLimit.textContent = issue;
+  elements.rowLimit.hidden = !issue;
+  elements.previewButton.disabled = !rows.length || Boolean(issue);
   elements.generateButton.disabled = elements.previewButton.disabled || state.invoices.some((invoice) => invoice.status === "loading");
+}
+
+function reportProblem(rows) {
+  if (state.invoices.some(item => !["error", "duplicate", "loading"].includes(item.status) && (!item.invoiceDate || !item.amountCents))) {
+    return "请补全日期及大于零的金额（最多两位小数），或移除未填完整的发票。";
+  }
+  if (!travelMode()) return rows.length > 8 ? "报销单最多 8 行，请先合并费用或分批生成。" : "";
+  const tickets = rows.filter(row => row.journey);
+  if (tickets.length > 6) return "旅费单最多填写 6 行行程，请合并车票或分批生成。";
+  if (tickets.some(row => !row.expenseDate)) return "请填写合并行程的出发日期。";
+  if (tickets.some(row => row.journey.arrival && row.journey.arrival < row.expenseDate)) return "到达日期不能早于乘车日期。";
+  return "";
 }
 
 function renderNotice() {
@@ -610,34 +748,47 @@ function renderNotice() {
 
 function buildSummaryRows() {
   const invoices = exportableInvoices();
-  const attachmentIndex = new Map(invoices.map((invoice, index) => [invoice.id, index + 1]));
+  const travel = travelMode();
+  const attachmentIndex = planInvoiceSheets(invoices).order;
 
   const groups = new Map();
   for (const invoice of invoices) {
-    const key = invoice.manualGroup || (state.merge ? `${invoice.invoiceDate}|${invoice.category}` : invoice.id);
+    const key = travel ? (invoice.category === "RAIL" ? invoice.trip || invoice.id : costIndex(invoice.category)) :
+      invoice.manualGroup || (state.merge ? `${invoice.invoiceDate}|${invoice.category}` : invoice.id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(invoice);
   }
 
-  return [...groups.values()].map((members) => {
+  const rows = [...groups.values()].map((members) => {
     const dates = [...new Set(members.map((invoice) => invoice.invoiceDate))].sort();
     const first = dates[0];
     const last = dates.at(-1);
     const showYear = first.slice(0, 4) !== last.slice(0, 4);
     const dateLabel = dates.length === 1 ? formatDateForDisplay(first) :
       [first, last].map((date) => showYear ? date : formatDateForDisplay(date)).join("至");
+    const { category, rail, trip } = members[0];
+    const journey = travel && category === "RAIL" ? trip || rail : null;
+    const expenseDate = journey ? trip?.departure ?? first : dates.length === 1 ? first : null;
+    const content = !travel ? contentForInvoices(members) : journey
+      ? `${journey.from || "出发地"} → ${journey.to || "到达地"} ${journey.train || "火车"}` : otherCosts[costIndex(category)];
     return {
-      expenseDate: dates.length === 1 ? first : null,
-      dateLabel,
-      manual: Boolean(members[0].manualGroup),
+      journey, expenseDate,
+      dateLabel: journey ? formatDateForDisplay(expenseDate) : dateLabel,
+      manual: Boolean(travel ? trip : members[0].manualGroup),
       category: members[0].category,
-      content: contentForInvoices(members),
+      content,
       sheetCount: members.length,
       amountCents: sum(members.map((invoice) => invoice.amountCents)),
       invoices: members,
-      attachmentLabel: formatAttachments(members.map((invoice) => attachmentIndex.get(invoice.id))),
+      attachmentLabel: formatAttachments(members.map((invoice) => attachmentIndex.get(invoice.id)).sort((a, b) => a - b)),
     };
   });
+  if (travel) rows.sort((a, b) => {
+    if (a.journey && b.journey) return a.expenseDate.localeCompare(b.expenseDate);
+    if (a.journey || b.journey) return a.journey ? -1 : 1;
+    return costIndex(a.category) - costIndex(b.category);
+  });
+  return rows;
 }
 
 function formatAttachments(numbers) {
@@ -692,9 +843,11 @@ function previewCover() {
 }
 
 async function generatePdf() {
+  const travel = travelMode();
   const rows = buildSummaryRows();
   const invoices = exportableInvoices();
   if (!rows.length || !invoices.length) return;
+  const plan = planInvoiceSheets(invoices);
 
   const restoreButton = setButtonBusy(elements.generateButton, "生成中");
   try {
@@ -703,29 +856,21 @@ async function generatePdf() {
     const coverPng = await canvasToBytes(coverCanvas);
 
     const output = await PDFDocument.create();
-    output.setTitle(`报销单_${reportId}`);
+    output.setTitle(`${travel ? "出差旅费报销单" : "报销单"}_${reportId}`);
     output.setAuthor("发票合并报销工具");
-    output.setSubject("报销单及原始发票附件");
+    output.setSubject("报销单及 A4 拼版附件");
     output.setCreator("浏览器本地生成");
 
     const coverImage = await output.embedPng(coverPng);
-    const coverPage = output.addPage([595.2756, 841.8898]);
-    coverPage.drawImage(coverImage, { x: 0, y: 0, width: 595.2756, height: 841.8898 });
-
-    for (const invoice of invoices) {
-      const source = await PDFDocument.load(invoice.bytes.slice(0), {
-        ignoreEncryption: true,
-        updateMetadata: false,
-      });
-      const pages = await output.copyPages(source, source.getPageIndices());
-      pages.forEach((page) => output.addPage(page));
-    }
+    const coverPage = output.addPage(A4);
+    coverPage.drawImage(coverImage, { x: 0, y: 0, ...coverPage.getSize() });
+    await appendInvoiceSheets(output, plan);
 
     const result = await output.save({ useObjectStreams: true });
-    const totalCents = rows.reduce((sum, row) => sum + row.amountCents, 0);
+    const totalCents = travelTotals(rows).total;
     const contentName = rows.length === 1 ? rows[0].content.replace(/[（）()、\s]/g, "") : "综合费用";
-    downloadBytes(result, `报销单_${contentName}_${formatCentsPlain(totalCents)}元.pdf`);
-    showToast(`已生成 ${1 + invoices.reduce((sum, invoice) => sum + invoice.pageCount, 0)} 页 PDF`);
+    downloadBytes(result, `${travel ? "出差旅费报销单" : `报销单_${contentName}`}_${formatCentsPlain(totalCents)}元.pdf`);
+    showToast(`已生成 ${output.getPageCount()} 页 PDF`);
   } catch (error) {
     console.error(error);
     showToast(`生成失败：${friendlyError(error)}`, true);
@@ -735,11 +880,11 @@ async function generatePdf() {
 }
 
 function createCoverCanvas(rows, reportId) {
-  if (rows.length > 8) throw new Error("当前报销单最多支持 8 行费用");
+  const problem = reportProblem(rows);
+  if (problem) throw new Error(problem);
 
-  const pageWidth = 595.2756;
-  const pageHeight = 841.8898;
-  const scale = 2.5;
+  const [pageWidth, pageHeight] = A4;
+  const scale = travelMode() ? 4 : 2.5;
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(pageWidth * scale);
   canvas.height = Math.round(pageHeight * scale);
@@ -753,7 +898,14 @@ function createCoverCanvas(rows, reportId) {
 
   const reportDate = elements.reportDate.value || localDateString(new Date());
   const [year, month, day] = reportDate.split("-");
-  const totalCents = rows.reduce((sum, row) => sum + row.amountCents, 0);
+  const totalCents = travelTotals(rows).total;
+  if (travelMode()) {
+    drawTravelCover(context, rows, {
+      ...Object.fromEntries(new FormData(elements.travelInfo)), reportDate, totalCents,
+      upper: amountToChinese(totalCents),
+    });
+    return canvas;
+  }
   const invoiceCount = exportableInvoices().length;
 
   const titleY = pageHeight - 66;
@@ -932,7 +1084,7 @@ function drawLine(context, x1, y1, x2, y2) {
 }
 
 function pageY(y) {
-  return 841.8898 - y;
+  return A4[1] - y;
 }
 
 function amountToCells(cents) {
@@ -1035,6 +1187,7 @@ function downloadBytes(bytes, fileName) {
 function resetBatch() {
   if (state.invoices.length && !window.confirm("清空当前批次中的全部发票？")) return;
   state.invoices = [];
+  elements.travelInfo.reset();
   elements.fileInput.value = "";
   renderAll();
   showToast("当前批次已清空");
@@ -1059,6 +1212,11 @@ function renderIcons() {
 
 function categoryLabel(categoryId) {
   return CATEGORY_RULES.find((category) => category.id === categoryId)?.label || "其他费用";
+}
+
+function enteredCents(value) {
+  const text = value.trim().replace(/^[¥￥]\s*/, "");
+  return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$/.test(text) ? parseMoneyToCents(text) : 0;
 }
 
 function parseMoneyToCents(value) {

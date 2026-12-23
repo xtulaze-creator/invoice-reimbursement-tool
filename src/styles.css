@@ -394,6 +394,39 @@ select:focus-visible,
 .summary-item .text-action { justify-self: end; padding: 0; }
 .summary-item .group-kind { font-size: 11px; color: var(--green); }
 
+.toggle-row[hidden], .travel-mode .invoice-check:disabled { display: none; }
+.mode-switch { display: flex; padding: 3px; border-radius: 8px; background: #e4ede8; margin-right: auto; }
+.mode-switch button { background: transparent; padding: 8px 14px; color: var(--muted); font-size: 13px; font-weight: 650; border-radius: 6px; cursor: pointer; }
+.mode-switch button[aria-pressed=true] { color: white; background: var(--green); }
+#travelTotals { font-size: 13px; border-top: 1px solid var(--line); margin-top: 16px; }
+#travelTotals div { display: flex; justify-content: space-between; padding-top: 10px; }
+#travelTotals strong { font-variant-numeric: tabular-nums; }
+.trip-source { display: block; font-size: 11px; color: var(--green-dark); margin-top: 3px; overflow-wrap: anywhere; }
+.invoice-table .group-detail td { background: var(--green-soft); }
+.group-detail strong { color: var(--green-dark); }
+@media (max-width: 520px) {
+  .section-heading { gap: 8px; flex-wrap: wrap; }
+  .mode-switch button { padding: 7px 9px; }
+}
+#travelInfo {
+  margin-top: 16px;
+  padding: 16px;
+  background: var(--green-soft);
+  color: var(--green-dark);
+  font-size: 13px;
+  border-radius: 6px;
+}
+#travelInfo p { margin: 6px 0 12px; font-size: 12px; }
+.trip-fields, .rail-fields { display: grid; gap: 12px; grid-template-columns: 1fr 1fr 2fr; }
+.rail-fields { grid-template-columns: 170px repeat(4, 1fr); align-items: center; }
+.rail-fields, .trip-fields label { font-size: 12px; color: var(--muted); }
+.rail-fields input, .trip-fields input { display: block; margin-top: 4px; }
+.invoice-table .rail-detail td { background: var(--surface-soft); }
+@media (max-width: 640px) {
+  .trip-fields { grid-template-columns: 1fr 1fr; }
+  .trip-fields label:last-child { grid-column: 1/-1; }
+}
+
 .table-shell {
   min-height: 250px;
   margin-top: 16px;
@@ -409,6 +442,14 @@ select:focus-visible,
   border-collapse: collapse;
   table-layout: fixed;
 }
+
+.invoice-table:has(.travel-mode) { min-width: 760px; }
+.invoice-table:has(.travel-mode) .file-column { width: 173px; }
+.invoice-table:has(.travel-mode) :is(td, th) { padding-inline: 7px; }
+.travel-mode .rail-fields { grid-template-columns: 152px repeat(4, minmax(0, 1fr)); }
+.travel-mode .rail-fields input { min-width: 0; }
+.travel-mode .file-number { font-variant-numeric: tabular-nums; }
+.toggle-row[hidden] ~ .summary-list { margin-top: 16px; }
 
 .invoice-table th,
 .invoice-table td {
